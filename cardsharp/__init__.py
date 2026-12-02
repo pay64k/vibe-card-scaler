@@ -1,0 +1,1 @@
+"""CardSharp desktop application package."""
