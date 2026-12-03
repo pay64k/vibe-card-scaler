@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import tkinter as tk
@@ -9,6 +10,12 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageOps, ImageTk
 
+from .card_library import (
+    LIBRARY_CATEGORIES,
+    CardLibrary,
+    load_library_root,
+    save_library_root,
+)
 from .cpu_runtime import (
     AIInferenceSession,
     AIEngineError,
@@ -24,10 +31,9 @@ from .image_engine import (
     SUPPORTED_SUFFIXES,
     SCALE_FACTOR,
     Engine,
-    choose_output_path,
     upscale_file,
 )
-from .limitless_import import CardImageFetchError, fetch_card_image
+from .limitless_import import CardImageFetchError
 
 
 APP_TITLE = "CardSharp"
@@ -40,27 +46,33 @@ ACCENT = "#9ce66e"
 
 
 class CardSharpApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, library: CardLibrary) -> None:
         self.root = root
+        self.library = library
         self.root.title(APP_TITLE)
-        self.root.geometry("1020x700")
-        self.root.minsize(820, 600)
+        screen_width = root.winfo_screenwidth()
+        screen_height = root.winfo_screenheight()
+        window_width = min(1020, max(640, int(screen_width * 0.94)))
+        window_height = min(700, max(480, int(screen_height * 0.88)))
+        root.minsize(min(800, window_width), min(560, window_height))
+        left = max(0, (screen_width - window_width) // 2)
+        top = max(0, (screen_height - window_height) // 2)
+        root.geometry(f"{window_width}x{window_height}+{left}+{top}")
         self.root.configure(bg=BG)
 
         self.image_paths: list[Path] = []
-        self.output_dir = tk.StringVar(value=str(Path.home() / "Pictures" / "CardSharp"))
+        self.output_dir = tk.StringVar(value=str(library.root))
         self.engine = tk.StringVar(value=Engine.DETAIL.value)
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.cancel_event = threading.Event()
         self.worker: threading.Thread | None = None
         self.deck_worker: threading.Thread | None = None
-        self.preview_image: ImageTk.PhotoImage | None = None
         self.status_text = tk.StringVar(value="Add images or import a decklist to get started.")
         self.installing_ai = False
         self.deck_dialog: tk.Toplevel | None = None
         self.deck_text: ScrolledText | None = None
         self.deck_folder = tk.StringVar(
-            value=str(Path.home() / "Pictures" / "CardSharp" / "Deck")
+            value=str(library.root / "Limitless" / "originals")
         )
         self.deck_status: tk.StringVar | None = None
         self.deck_fetch_button: tk.Button | None = None
@@ -94,7 +106,7 @@ class CardSharpApp:
         style.configure("Horizontal.TProgressbar", troughcolor=PANEL_ALT, background=ACCENT)
 
     def _build_ui(self) -> None:
-        header = tk.Frame(self.root, bg=BG, padx=28, pady=22)
+        header = tk.Frame(self.root, bg=BG, padx=18, pady=12)
         header.pack(fill="x")
         tk.Label(
             header, text="CARDSHARP", bg=BG, fg=ACCENT,
@@ -106,11 +118,11 @@ class CardSharpApp:
         ).pack(anchor="w", pady=(5, 2))
         tk.Label(
             header,
-            text="Optional Limitless import · files stay local · fixed 4× output",
+            text="Local card library · Limitless imports · fixed 4× output",
             bg=BG, fg=MUTED, font=("Segoe UI", 10),
         ).pack(anchor="w")
 
-        content = tk.Frame(self.root, bg=BG, padx=28)
+        content = tk.Frame(self.root, bg=BG, padx=18)
         content.pack(fill="both", expand=True)
         content.columnconfigure(0, weight=3)
         content.columnconfigure(1, weight=2)
@@ -119,7 +131,7 @@ class CardSharpApp:
         self._build_images_panel(content)
         self._build_settings_panel(content)
 
-        footer = tk.Frame(self.root, bg=BG, padx=28, pady=18)
+        footer = tk.Frame(self.root, bg=BG, padx=18, pady=10)
         footer.pack(fill="x")
         self.progress = ttk.Progressbar(footer, mode="determinate", maximum=100)
         self.progress.pack(fill="x", pady=(0, 10))
@@ -164,17 +176,27 @@ class CardSharpApp:
 
         actions = tk.Frame(panel, bg=PANEL)
         actions.grid(row=1, column=0, sticky="ew", pady=(12, 10))
+        primary_actions = tk.Frame(actions, bg=PANEL)
+        primary_actions.pack(fill="x")
         self.decklist_button = self._small_button(
-            actions, "Paste decklist", self._open_decklist_dialog
+            primary_actions, "Paste decklist", self._open_decklist_dialog
         )
         self.decklist_button.pack(side="left", padx=(0, 8))
-        self.add_button = self._small_button(actions, "＋  Add images", self._add_images)
+        self.add_button = self._small_button(primary_actions, "＋  Add images", self._add_images)
         self.add_button.pack(side="left")
-        self.remove_button = self._small_button(actions, "Remove selected", self._remove_selected)
-        self.remove_button.pack(
-            side="left", padx=(8, 0)
+        self.library_button = self._small_button(primary_actions, "Browse library", self._browse_library)
+        self.library_button.pack(side="left", padx=(8, 0))
+        secondary_actions = tk.Frame(actions, bg=PANEL)
+        secondary_actions.pack(fill="x", pady=(7, 0))
+        self.reveal_button = self._small_button(
+            secondary_actions, "Reveal folder", self._reveal_library
         )
-        self.clear_button = self._small_button(actions, "Clear", self._clear_images)
+        self.reveal_button.pack(side="left", padx=(0, 8))
+        self.remove_button = self._small_button(
+            secondary_actions, "Remove selected", self._remove_selected
+        )
+        self.remove_button.pack(side="left")
+        self.clear_button = self._small_button(secondary_actions, "Clear", self._clear_images)
         self.clear_button.pack(side="right")
 
         columns = ("name", "dimensions", "status")
@@ -186,37 +208,42 @@ class CardSharpApp:
         self.image_table.column("dimensions", width=90, anchor="center")
         self.image_table.column("status", width=100, anchor="center")
         self.image_table.grid(row=2, column=0, sticky="nsew")
-        self.image_table.bind("<<TreeviewSelect>>", self._show_preview)
-
-        preview_frame = tk.Frame(panel, bg="#0d0f13", height=175)
-        preview_frame.grid(row=3, column=0, sticky="ew", pady=(12, 0))
-        preview_frame.grid_propagate(False)
-        self.preview_label = tk.Label(
-            preview_frame, text="Select an image to preview",
-            bg="#0d0f13", fg=MUTED, font=("Segoe UI", 9),
-        )
-        self.preview_label.pack(fill="both", expand=True)
 
     def _build_settings_panel(self, parent: tk.Frame) -> None:
         panel = tk.Frame(parent, bg=PANEL, padx=18, pady=18)
         panel.grid(row=0, column=1, sticky="nsew")
-        panel.columnconfigure(0, weight=1)
+        canvas = tk.Canvas(panel, bg=PANEL, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(panel, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        body = tk.Frame(canvas, bg=PANEL)
+        body_window = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.columnconfigure(0, weight=1)
+        body.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(body_window, width=event.width),
+        )
 
         tk.Label(
-            panel, text="Upscaling settings", bg=PANEL, fg=TEXT,
+            body, text="Upscaling settings", bg=PANEL, fg=TEXT,
             font=("Segoe UI", 13, "bold"),
         ).grid(row=0, column=0, sticky="w")
         tk.Label(
-            panel, text="Choose an AI model or traditional filter",
+            body, text="Choose an AI model or traditional filter",
             bg=PANEL, fg=MUTED, font=("Segoe UI", 9),
         ).grid(row=1, column=0, sticky="w", pady=(4, 18))
 
         tk.Label(
-            panel, text="ENGINE", bg=PANEL, fg=MUTED,
+            body, text="ENGINE", bg=PANEL, fg=MUTED,
             font=("Segoe UI", 8, "bold"),
         ).grid(row=2, column=0, sticky="w")
         self.engine_picker = ttk.Combobox(
-            panel, textvariable=self.engine,
+            body, textvariable=self.engine,
             values=[engine.value for engine in Engine],
             state="readonly",
         )
@@ -224,17 +251,17 @@ class CardSharpApp:
         self.engine_picker.bind("<<ComboboxSelected>>", self._update_engine_help)
         self.engine_hint = tk.StringVar()
         tk.Label(
-            panel,
+            body,
             textvariable=self.engine_hint,
             bg=PANEL, fg=MUTED, wraplength=265, justify="left",
             font=("Segoe UI", 9),
         ).grid(row=4, column=0, sticky="w", pady=(0, 20))
 
         tk.Label(
-            panel, text="OUTPUT SIZE", bg=PANEL, fg=MUTED,
+            body, text="OUTPUT SIZE", bg=PANEL, fg=MUTED,
             font=("Segoe UI", 8, "bold"),
         ).grid(row=5, column=0, sticky="w")
-        size = tk.Frame(panel, bg=PANEL_ALT, padx=12, pady=11)
+        size = tk.Frame(body, bg=PANEL_ALT, padx=12, pady=11)
         size.grid(row=6, column=0, sticky="ew", pady=(7, 18))
         tk.Label(
             size, text="4×", bg=PANEL_ALT, fg=ACCENT,
@@ -246,22 +273,22 @@ class CardSharpApp:
         ).pack(side="left")
 
         tk.Label(
-            panel, text="SAVE TO", bg=PANEL, fg=MUTED,
+            body, text="CARD LIBRARY", bg=PANEL, fg=MUTED,
             font=("Segoe UI", 8, "bold"),
         ).grid(row=7, column=0, sticky="w")
-        output_row = tk.Frame(panel, bg=PANEL)
+        output_row = tk.Frame(body, bg=PANEL)
         output_row.grid(row=8, column=0, sticky="ew", pady=(7, 18))
         output_row.columnconfigure(0, weight=1)
         self.output_entry = tk.Entry(
             output_row, textvariable=self.output_dir,
             bg=PANEL_ALT, fg=TEXT, insertbackground=TEXT,
-            relief="flat", font=("Segoe UI", 9),
+            relief="flat", font=("Segoe UI", 9), state="readonly",
         )
         self.output_entry.grid(row=0, column=0, sticky="ew", ipady=9, padx=(0, 8))
-        self.browse_button = self._small_button(output_row, "Browse", self._choose_output)
+        self.browse_button = self._small_button(output_row, "Choose", self._choose_output)
         self.browse_button.grid(row=0, column=1)
 
-        details = tk.Frame(panel, bg=PANEL_ALT, padx=12, pady=12)
+        details = tk.Frame(body, bg=PANEL_ALT, padx=12, pady=12)
         details.grid(row=9, column=0, sticky="ew")
         tk.Label(
             details, text="WHAT TO EXPECT", bg=PANEL_ALT, fg=ACCENT,
@@ -275,12 +302,12 @@ class CardSharpApp:
         ).pack(anchor="w", pady=(6, 0))
 
         self.install_button = self._small_button(
-            panel, "Install CPU AI (~220 MB)", self._install_ai_engine
+            body, "Install CPU AI (~220 MB)", self._install_ai_engine
         )
         self.install_button.grid(row=10, column=0, sticky="ew", pady=(14, 5))
         self.install_status = tk.StringVar()
         tk.Label(
-            panel, textvariable=self.install_status, bg=PANEL, fg=MUTED,
+            body, textvariable=self.install_status, bg=PANEL, fg=MUTED,
             wraplength=265, justify="left", font=("Segoe UI", 8),
         ).grid(row=11, column=0, sticky="w")
         self._update_engine_help()
@@ -334,20 +361,16 @@ class CardSharpApp:
         folder_row.grid(row=3, column=0, sticky="ew", padx=20, pady=(14, 8))
         folder_row.columnconfigure(1, weight=1)
         tk.Label(
-            folder_row, text="Save originals to", bg=PANEL, fg=MUTED,
+            folder_row, text="Saved in library:", bg=PANEL, fg=MUTED,
             font=("Segoe UI", 9),
         ).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        tk.Entry(
-            folder_row, textvariable=self.deck_folder,
-            bg=PANEL_ALT, fg=TEXT, insertbackground=TEXT,
-            relief="flat", font=("Segoe UI", 9),
-        ).grid(row=0, column=1, sticky="ew", ipady=8, padx=(0, 8))
-        self._small_button(folder_row, "Browse", self._browse_deck_folder).grid(
-            row=0, column=2
-        )
+        tk.Label(
+            folder_row, textvariable=self.deck_folder, bg=PANEL, fg=TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        ).grid(row=0, column=1, sticky="ew")
 
         self.deck_status = tk.StringVar(
-            value="One file per distinct card; deck quantities are included in filenames."
+            value="One original per distinct card; filenames do not include deck quantities."
         )
         tk.Label(
             dialog, textvariable=self.deck_status, bg=PANEL, fg=MUTED,
@@ -376,15 +399,6 @@ class CardSharpApp:
         dialog.grab_set()
         self.deck_text.focus_set()
 
-    def _browse_deck_folder(self) -> None:
-        directory = filedialog.askdirectory(
-            title="Choose card image folder",
-            initialdir=self.deck_folder.get() or str(Path.home()),
-            parent=self.deck_dialog,
-        )
-        if directory:
-            self.deck_folder.set(directory)
-
     def _start_deck_import(self) -> None:
         if self.deck_download_active or self.deck_text is None:
             return
@@ -394,14 +408,7 @@ class CardSharpApp:
             messagebox.showerror("Invalid decklist", str(error), parent=self.deck_dialog)
             return
 
-        directory_text = self.deck_folder.get().strip()
-        if not directory_text:
-            messagebox.showerror(
-                "Choose a folder", "Select where the full-size card images should be saved.",
-                parent=self.deck_dialog,
-            )
-            return
-        directory = Path(directory_text).expanduser()
+        directory = self.library.root / "Limitless" / "originals"
         try:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -424,13 +431,13 @@ class CardSharpApp:
         self.status_text.set("Fetching full-size card images…")
         self.deck_worker = threading.Thread(
             target=self._download_deck_images,
-            args=(tuple(cards), directory),
+            args=(tuple(cards),),
             daemon=True,
         )
         self.deck_worker.start()
         self.root.after(100, self._poll_events)
 
-    def _download_deck_images(self, cards: tuple[DeckCard, ...], directory: Path) -> None:
+    def _download_deck_images(self, cards: tuple[DeckCard, ...]) -> None:
         saved_paths: list[Path] = []
         failures: list[str] = []
         cancelled = False
@@ -439,7 +446,7 @@ class CardSharpApp:
                 cancelled = True
                 break
             try:
-                saved_paths.append(fetch_card_image(card, directory))
+                saved_paths.append(self.library.add_limitless_card(card))
             except (CardImageFetchError, OSError, ValueError) as error:
                 failures.append(f"{card.display_name}: {error}")
             self.events.put(("download_progress", (index + 1, len(cards), card.display_name)))
@@ -529,15 +536,22 @@ class CardSharpApp:
                 ("All files", "*.*"),
             ],
         )
-        image_paths = [
+        selected_paths = [
             Path(path_text)
             for path_text in paths
             if Path(path_text).suffix.lower() in SUPPORTED_SUFFIXES
         ]
+        try:
+            image_paths = self.library.add_manual_images(selected_paths)
+        except OSError as error:
+            messagebox.showerror("Could not add images to library", str(error))
+            return
         added = self._append_image_paths(image_paths, "Queued")
         self._update_image_count()
         if added:
-            self.status_text.set("Ready to upscale.")
+            self.status_text.set("Added card originals to the library. Ready to upscale.")
+        elif selected_paths:
+            self.status_text.set("No new images added; matching originals are already in the library.")
 
     def _append_image_paths(self, paths: tuple[Path, ...] | list[Path], status: str) -> int:
         first_added: str | None = None
@@ -563,7 +577,6 @@ class CardSharpApp:
         if first_added is not None:
             self.image_table.selection_set(first_added)
             self.image_table.see(first_added)
-            self._show_preview()
         return added
 
     def _remove_selected(self) -> None:
@@ -575,7 +588,6 @@ class CardSharpApp:
         self.image_paths = [path for index, path in enumerate(self.image_paths) if index not in selected]
         self._refresh_image_table()
         self._update_image_count()
-        self._clear_preview()
 
     def _clear_images(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -583,7 +595,6 @@ class CardSharpApp:
         self.image_paths.clear()
         self.image_table.delete(*self.image_table.get_children())
         self._update_image_count()
-        self._clear_preview()
         self.status_text.set("Add images or import a decklist to get started.")
         self.progress["value"] = 0
 
@@ -605,43 +616,245 @@ class CardSharpApp:
         elif not (self.worker and self.worker.is_alive()):
             self.start_button.configure(state="normal")
 
-    def _show_preview(self, _event: object = None) -> None:
-        selection = self.image_table.selection()
+    def _browse_library(self) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Card library")
+        dialog.transient(self.root)
+        dialog.configure(bg=PANEL)
+        dialog.geometry("850x560")
+        dialog.minsize(700, 460)
+        dialog.columnconfigure(0, weight=3)
+        dialog.columnconfigure(1, weight=2)
+        dialog.rowconfigure(1, weight=1)
+
+        tk.Label(
+            dialog, text=str(self.library.root), bg=PANEL, fg=MUTED,
+            font=("Segoe UI", 9), anchor="w",
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=12)
+
+        notebook = ttk.Notebook(dialog)
+        notebook.grid(row=1, column=0, sticky="nsew", padx=(16, 8), pady=(0, 12))
+        preview = tk.Label(
+            dialog, text="Select a card to preview", bg="#0d0f13", fg=MUTED,
+            font=("Segoe UI", 9),
+        )
+        preview.grid(row=1, column=1, sticky="nsew", padx=(8, 16), pady=(0, 12))
+        preview_images: list[ImageTk.PhotoImage | None] = [None]
+        trees: dict[str, ttk.Treeview] = {}
+        context_tree: list[ttk.Treeview | None] = [None]
+        context_menu = tk.Menu(dialog, tearoff=False)
+        context_menu.add_command(
+            label="Open original in photo viewer",
+            command=lambda: self._open_library_image(context_tree[0]),
+        )
+        context_menu.add_command(
+            label="Open upscaled in photo viewer",
+            command=lambda: self._open_library_upscaled(context_tree[0]),
+        )
+        context_menu.add_separator()
+        context_menu.add_command(
+            label="Delete upscaled image",
+            command=lambda: self._remove_library_upscale(context_tree[0]),
+        )
+
+        def show_selected(tree: ttk.Treeview) -> None:
+            selection = tree.selection()
+            if not selection:
+                preview.configure(image="", text="Select a card to preview")
+                preview_images[0] = None
+                return
+            try:
+                with Image.open(Path(selection[0])) as image:
+                    thumbnail = ImageOps.exif_transpose(image).convert("RGBA")
+                    thumbnail.thumbnail((320, 420), Image.Resampling.LANCZOS)
+                    preview_images[0] = ImageTk.PhotoImage(thumbnail)
+                preview.configure(image=preview_images[0], text="")
+            except OSError:
+                preview_images[0] = None
+                preview.configure(image="", text="Preview unavailable")
+
+        def show_context_menu(event: tk.Event, tree: ttk.Treeview) -> None:
+            row = tree.identify_row(event.y)
+            if not row:
+                return
+            tree.selection_set(row)
+            context_tree[0] = tree
+            source = Path(row)
+            context_menu.entryconfigure(
+                1,
+                state="normal" if self.library.contains_upscaled(source) else "disabled",
+            )
+            context_menu.entryconfigure(
+                3,
+                state="normal" if self.library.contains_upscaled(source) else "disabled",
+            )
+            context_menu.tk_popup(event.x_root, event.y_root)
+
+        for category in LIBRARY_CATEGORIES:
+            tab = tk.Frame(notebook, bg=PANEL)
+            notebook.add(tab, text=category)
+            tab.rowconfigure(0, weight=1)
+            tab.columnconfigure(0, weight=1)
+            tree = ttk.Treeview(
+                tab, columns=("dimensions", "upscale_mode"), show="tree headings",
+                selectmode="browse",
+            )
+            tree.heading("#0", text="CARD")
+            tree.heading("dimensions", text="ORIGINAL SIZE")
+            tree.heading("upscale_mode", text="UPSCALE MODE / MODEL")
+            tree.column("#0", width=190, anchor="w")
+            tree.column("dimensions", width=90, anchor="center")
+            tree.column("upscale_mode", width=200, anchor="w")
+            tree.grid(row=0, column=0, sticky="nsew")
+            scrollbar = ttk.Scrollbar(tab, orient="vertical", command=tree.yview)
+            scrollbar.grid(row=0, column=1, sticky="ns")
+            tree.configure(yscrollcommand=scrollbar.set)
+            trees[str(tab)] = tree
+            tree.bind(
+                "<Button-3>",
+                lambda event, selected=tree: show_context_menu(event, selected),
+            )
+            originals = self.library.root / category / "originals"
+            for path in sorted(originals.iterdir(), key=lambda item: item.name.casefold()):
+                if not path.is_file() or path.suffix.lower() not in SUPPORTED_SUFFIXES:
+                    continue
+                try:
+                    with Image.open(path) as image:
+                        dimensions = f"{image.width} × {image.height}"
+                except OSError:
+                    dimensions = "Unreadable"
+                tree.insert(
+                    "", "end", iid=str(path),
+                    text=path.name,
+                    values=(dimensions, self.library.upscale_mode(path)),
+                )
+            tree.bind("<<TreeviewSelect>>", lambda _event, selected=tree: show_selected(selected))
+
+        active_tree: list[ttk.Treeview] = [next(iter(trees.values()))]
+
+        def change_tab(_event: object = None) -> None:
+            active_tree[0] = trees[notebook.select()]
+            show_selected(active_tree[0])
+
+        notebook.bind("<<NotebookTabChanged>>", change_tab)
+
+        buttons = tk.Frame(dialog, bg=PANEL)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+        self._small_button(
+            buttons, "Add selected to queue",
+            lambda: self._add_library_selection(active_tree[0]),
+        ).pack(side="left")
+        self._small_button(buttons, "Close", dialog.destroy).pack(side="right")
+
+    def _remove_library_upscale(self, tree: ttk.Treeview | None) -> None:
+        if tree is None:
+            return
+        selection = tree.selection()
         if not selection:
             return
-        path = self.image_paths[int(selection[0])]
+        source = Path(selection[0])
+        output = self.library.output_path_for(source)
+        if not messagebox.askyesno(
+            "Delete upscaled image",
+            f"Delete the saved upscaled image for {source.name}?",
+            parent=tree.winfo_toplevel(),
+        ):
+            return
         try:
-            with Image.open(path) as image:
-                preview = ImageOps.exif_transpose(image).convert("RGBA")
-                preview.thumbnail((430, 165), Image.Resampling.LANCZOS)
-                self.preview_image = ImageTk.PhotoImage(preview)
-            self.preview_label.configure(image=self.preview_image, text="")
-        except OSError:
-            self._clear_preview("Preview unavailable")
+            removed = self.library.remove_upscaled(source)
+        except OSError as error:
+            messagebox.showerror("Could not delete upscaled image", str(error))
+            return
+        if removed and tree.exists(str(source)):
+            values = list(tree.item(str(source), "values"))
+            values[1] = "No"
+            tree.item(str(source), values=values)
+            self.status_text.set(f"Deleted {output.name} from the card library.")
 
-    def _clear_preview(self, text: str = "Select an image to preview") -> None:
-        self.preview_image = None
-        self.preview_label.configure(image="", text=text)
+    def _open_library_image(self, tree: ttk.Treeview | None) -> None:
+        if tree is None:
+            return
+        selection = tree.selection()
+        if not selection:
+            return
+        source = Path(selection[0])
+        try:
+            os.startfile(str(source))
+        except OSError as error:
+            messagebox.showerror(
+                "Could not open card image",
+                str(error),
+                parent=tree.winfo_toplevel(),
+            )
+
+    def _open_library_upscaled(self, tree: ttk.Treeview | None) -> None:
+        if tree is None:
+            return
+        selection = tree.selection()
+        if not selection:
+            return
+        source = Path(selection[0])
+        output = self.library.output_path_for(source)
+        if not output.is_file():
+            return
+        try:
+            os.startfile(str(output))
+        except OSError as error:
+            messagebox.showerror(
+                "Could not open upscaled image",
+                str(error),
+                parent=tree.winfo_toplevel(),
+            )
+
+    def _add_library_selection(self, tree: ttk.Treeview) -> None:
+        if self.worker and self.worker.is_alive():
+            return
+        if self.deck_download_active:
+            return
+        selection = tree.selection()
+        if not selection:
+            return
+        added = self._append_image_paths((Path(selection[0]),), "Ready")
+        if added:
+            self.status_text.set("Library card added to the upscaling queue.")
+
+    def _reveal_library(self) -> None:
+        try:
+            os.startfile(str(self.library.root))
+        except OSError as error:
+            messagebox.showerror("Could not open card library folder", str(error))
 
     def _choose_output(self) -> None:
+        if self.image_paths:
+            messagebox.showwarning(
+                "Clear the queue first",
+                "Remove queued cards before changing the library folder.",
+            )
+            return
         directory = filedialog.askdirectory(
-            title="Choose output folder",
+            title="Choose card library folder",
             initialdir=self.output_dir.get() or str(Path.home()),
         )
         if directory:
-            self.output_dir.set(directory)
+            new_library = CardLibrary(Path(directory))
+            try:
+                new_library.initialize()
+                save_library_root(new_library.root)
+            except OSError as error:
+                messagebox.showerror("Cannot use card library folder", str(error))
+                return
+            self.library = new_library
+            self.output_dir.set(str(new_library.root))
+            self.deck_folder.set(str(new_library.root / "Limitless" / "originals"))
 
     def _start(self) -> None:
         if not self.image_paths:
             return
-        output_dir = Path(self.output_dir.get()).expanduser()
-        if not output_dir.is_dir():
-            try:
-                output_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as error:
-                messagebox.showerror("Cannot create output folder", str(error))
-                return
-
+        if all(self.library.contains_upscaled(path) for path in self.image_paths):
+            self._set_all_status("Already upscaled")
+            self.status_text.set("All queued cards already have upscaled copies in the library.")
+            self.progress.configure(maximum=len(self.image_paths), value=len(self.image_paths))
+            return
         try:
             engine = Engine(self.engine.get())
         except ValueError:
@@ -662,13 +875,13 @@ class CardSharpApp:
         self.status_text.set("Preparing images…")
         self.worker = threading.Thread(
             target=self._process_images,
-            args=(tuple(self.image_paths), output_dir, engine),
+            args=(tuple(self.image_paths), engine),
             daemon=True,
         )
         self.worker.start()
         self.root.after(100, self._poll_events)
 
-    def _process_images(self, paths: tuple[Path, ...], output_dir: Path, engine: Engine) -> None:
+    def _process_images(self, paths: tuple[Path, ...], engine: Engine) -> None:
         succeeded = 0
         failed = 0
         cancelled = False
@@ -695,7 +908,12 @@ class CardSharpApp:
                 break
             self.events.put(("status", (index, "Processing")))
             try:
-                output_path = choose_output_path(output_dir, path)
+                if self.library.contains_upscaled(path):
+                    self.events.put(("skipped", index))
+                    self.events.put(("progress", index + 1))
+                    continue
+                output_path = self.library.output_path_for(path)
+                output_path.parent.mkdir(parents=True, exist_ok=True)
                 original_size = upscale_file(
                     path,
                     output_path,
@@ -736,6 +954,11 @@ class CardSharpApp:
                     index, output_path, size = payload
                     self._set_status(index, "Done")
                     self.status_text.set(f"Saved {output_path.name} · {size[0]} × {size[1]}")
+                elif event == "skipped":
+                    self._set_status(payload, "Already upscaled")
+                    self.status_text.set(
+                        f"Skipped {self.image_paths[payload].name}; an upscaled copy is already in the library."
+                    )
                 elif event == "error":
                     index, error = payload
                     self._set_status(index, "Failed")
@@ -781,7 +1004,10 @@ class CardSharpApp:
                 f"{failed} image(s) failed. See the image list for details.",
             )
         else:
-            self.status_text.set(f"Done · {succeeded} image(s) saved to {self.output_dir.get()}")
+            self.status_text.set(
+                f"Done · {succeeded} image(s) saved to the card library; "
+                f"{len(self.image_paths) - succeeded} already existed."
+            )
 
     def _set_status(self, index: int, status: str) -> None:
         item = str(index)
@@ -806,7 +1032,9 @@ class CardSharpApp:
         self.engine_picker.configure(state="disabled" if processing else "readonly")
         self.install_button.configure(state="disabled" if processing or is_runtime_installed() else "normal")
         self.browse_button.configure(state=button_state)
-        self.output_entry.configure(state=button_state)
+        self.output_entry.configure(state="disabled" if processing else "readonly")
+        self.library_button.configure(state=button_state)
+        self.reveal_button.configure(state=button_state)
 
     def _update_engine_help(self, _event: object = None) -> None:
         try:
@@ -903,7 +1131,35 @@ class CardSharpApp:
 
 def main() -> None:
     root = tk.Tk()
-    CardSharpApp(root)
+    try:
+        library_root = load_library_root()
+    except OSError as error:
+        messagebox.showerror("Could not load card library", str(error), parent=root)
+        root.destroy()
+        return
+    is_new_library = library_root is None
+    if is_new_library:
+        selected = filedialog.askdirectory(
+            title="Choose a folder for your card library",
+            initialdir=str(Path.home()),
+            parent=root,
+        )
+        if not selected:
+            root.destroy()
+            return
+        library_root = Path(selected)
+
+    library = CardLibrary(library_root)
+    try:
+        library.initialize()
+        if is_new_library:
+            save_library_root(library.root)
+    except OSError as error:
+        messagebox.showerror("Could not create card library", str(error), parent=root)
+        root.destroy()
+        return
+
+    CardSharpApp(root, library)
     root.mainloop()
 
 

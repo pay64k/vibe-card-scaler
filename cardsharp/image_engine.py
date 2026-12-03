@@ -8,12 +8,14 @@ from threading import Event
 from typing import TYPE_CHECKING
 
 from PIL import Image, ImageFilter, ImageOps
+from PIL.PngImagePlugin import PngInfo
 
 if TYPE_CHECKING:
     from .cpu_runtime import AIInferenceSession
 
 
 SCALE_FACTOR = 4
+UPSCALE_ENGINE_METADATA_KEY = "CardSharp Upscaling Engine"
 SUPPORTED_SUFFIXES = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 
 
@@ -98,6 +100,9 @@ def upscale_file(
         else:
             result = upscale_image(oriented, engine)
         save_options: dict[str, object] = {}
+        png_metadata = PngInfo()
+        png_metadata.add_text(UPSCALE_ENGINE_METADATA_KEY, engine.value)
+        save_options["pnginfo"] = png_metadata
         if icc_profile:
             save_options["icc_profile"] = icc_profile
         if dpi:

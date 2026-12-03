@@ -10,7 +10,7 @@ from typing import Protocol
 
 from PIL import Image
 
-from .decklist import DeckCard
+from .decklist import DeckCard, normalize_set_code
 
 
 IMAGE_BASE_URL = "https://limitlesstcg.nyc3.cdn.digitaloceanspaces.com/tpci"
@@ -28,7 +28,7 @@ class BinaryResponse(Protocol):
 def full_size_image_url(card: DeckCard) -> str:
     """Build the English full-size image URL; never request the _LG thumbnail."""
     image_number = card.number.zfill(3)
-    set_code = card.set_code.upper()
+    set_code = normalize_set_code(card.set_code)
     return f"{IMAGE_BASE_URL}/{set_code}/{set_code}_{image_number}_R_EN.png"
 
 
@@ -36,9 +36,9 @@ def fetch_card_image(card: DeckCard, output_directory: Path) -> Path:
     """Download and save one distinct card image, reusing an existing valid file."""
     output_directory.mkdir(parents=True, exist_ok=True)
     image_number = card.number.zfill(3)
-    set_code = card.set_code.upper()
+    set_code = normalize_set_code(card.set_code)
     name = re.sub(r"[^A-Za-z0-9-]+", "_", card.name).strip("_") or "card"
-    stem = f"{name}_{set_code}_{image_number}_x{card.quantity}"
+    stem = f"{name}_{set_code}_{image_number}"
     output_path = _available_output_path(output_directory, stem)
     if output_path.exists():
         return output_path

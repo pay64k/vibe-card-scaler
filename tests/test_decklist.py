@@ -4,6 +4,11 @@ from cardsharp.decklist import DeckCard, DeckListError, parse_decklist
 
 
 class DeckListTests(unittest.TestCase):
+    def test_normalizes_pr_sv_promo_set_code_to_svp(self) -> None:
+        cards = parse_decklist("2 Promo Card PR-SV 12\n1 Promo Card SVP 012\n")
+
+        self.assertEqual(cards, [DeckCard(3, "Promo Card", "SVP", "12")])
+
     def test_parses_limitless_sections_and_merges_duplicate_cards(self) -> None:
         cards = parse_decklist(
             "Pokémon: 6\n"

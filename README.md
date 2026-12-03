@@ -1,6 +1,6 @@
 # CardSharp
 
-A local Windows desktop app for preparing card images for print. Choose local images or paste a Limitless-style decklist to fetch card art, select an AI model or traditional resampling method, and save PNGs at a fixed 4× scale. Upscaling runs locally; decklist imports download card images directly from the Limitless CDN.
+A local Windows desktop app for preparing card images for print. Choose local images or paste a Limitless-style decklist to fetch card art, select an AI model or traditional resampling method, and save PNGs at a fixed 4× scale. Images and upscaled results are kept in a local card library.
 
 ## Run
 
@@ -47,6 +47,8 @@ The target dimensions are always four times the EXIF-oriented source dimensions.
 
 ## Import a decklist
 
-Select **Paste decklist**, paste rows in `quantity card name SET number` format, and choose a folder for the downloaded originals. Standard section headings such as `Pokémon: 23`, `Trainer: 32`, and `Energy: 5` are accepted. Duplicate set/card-number rows are combined, and one PNG is saved per distinct card with its combined quantity in the filename.
+The first time CardSharp starts, choose a folder for the card library. The choice is saved for later launches. The library separates `Limitless` and `Other` cards, and each category contains `originals` and `upscaled` folders. Use **Browse library** in the app to preview cards and check their upscale status, or **Reveal folder** to open the library in Explorer.
 
-CardSharp requests the full-size English PNG from the Limitless CDN (for example, `PRE_035_R_EN.png`), not the smaller `_LG.png` thumbnail. Existing valid files are reused, and other existing files are not overwritten. The importer adds successfully fetched images to the queue but **does not upscale them**; press **Upscale at 4×** when you are ready. The pasted list is parsed locally and is not uploaded as a decklist.
+Select **Paste decklist** and paste rows in `quantity card name SET number` format. Standard section headings such as `Pokémon: 23`, `Trainer: 32`, and `Energy: 5` are accepted. Duplicate set/card-number rows are combined, but quantities are not included in card filenames. The promo set code `PR-SV` is normalized to `SVP` when fetching card art. CardSharp requests the full-size English PNG from the Limitless CDN (for example, `PRE_035_R_EN.png`), not the smaller `_LG.png` thumbnail. A card already in the Limitless library is reused rather than downloaded again.
+
+Use **Add images** to copy hand-picked originals into the `Other` library. Identical images already in that category are not copied again. Imports add originals to the queue but **do not upscale them**; press **Upscale at 4×** when ready. Each original is upscaled into its category's `upscaled` folder, and an existing upscale is skipped on future runs. The pasted list is parsed locally and is not uploaded as a decklist.

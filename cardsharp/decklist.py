@@ -7,9 +7,16 @@ from dataclasses import dataclass
 
 
 _CARD_LINE = re.compile(
-    r"^\s*(\d+)\s+(.+?)\s+([A-Za-z0-9]{2,6})\s+(\d{1,4}[A-Za-z]?)\s*$"
+    r"^\s*(\d+)\s+(.+?)\s+([A-Za-z0-9]{2,6}(?:-[A-Za-z0-9]{2,6})?)\s+"
+    r"(\d{1,4}[A-Za-z]?)\s*$"
 )
 _SECTION_LINE = re.compile(r"^[^:]+:\s*\d+\s*$")
+_SET_CODE_ALIASES = {"PR-SV": "SVP"}
+
+
+def normalize_set_code(set_code: str) -> str:
+    normalized = set_code.upper()
+    return _SET_CODE_ALIASES.get(normalized, normalized)
 
 
 class DeckListError(ValueError):
@@ -52,7 +59,7 @@ def parse_decklist(text: str) -> list[DeckCard]:
             continue
 
         name = match.group(2).strip()
-        set_code = match.group(3).upper()
+        set_code = normalize_set_code(match.group(3))
         number = match.group(4).upper()
         if number.isdigit():
             number = str(int(number))

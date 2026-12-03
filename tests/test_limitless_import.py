@@ -39,6 +39,24 @@ class LimitlessImportTests(unittest.TestCase):
             "tpci/PRE/PRE_035_R_EN.png",
         )
 
+    def test_promo_alias_fetch_uses_svp_url_and_filename(self) -> None:
+        card = DeckCard(1, "Promo Card", "PR-SV", "12")
+
+        with tempfile.TemporaryDirectory() as directory:
+            response = FakeResponse(png_bytes())
+            with patch(
+                "cardsharp.limitless_import.urllib.request.urlopen",
+                return_value=response,
+            ) as urlopen:
+                path = fetch_card_image(card, Path(directory))
+
+            self.assertEqual(path.name, "Promo_Card_SVP_012.png")
+            self.assertEqual(
+                urlopen.call_args.args[0].full_url,
+                "https://limitlesstcg.nyc3.cdn.digitaloceanspaces.com/"
+                "tpci/SVP/SVP_012_R_EN.png",
+            )
+
     def test_fetch_saves_png_and_reuses_valid_existing_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             response = FakeResponse(png_bytes())
@@ -46,7 +64,7 @@ class LimitlessImportTests(unittest.TestCase):
                 path = fetch_card_image(self.card, Path(directory))
                 reused_path = fetch_card_image(self.card, Path(directory))
 
-            self.assertEqual(path.name, "Duskull_PRE_035_x4.png")
+            self.assertEqual(path.name, "Duskull_PRE_035.png")
             self.assertEqual(reused_path, path)
             self.assertEqual(urlopen.call_count, 1)
             requested_url = urlopen.call_args.args[0].full_url
@@ -67,7 +85,7 @@ class LimitlessImportTests(unittest.TestCase):
     def test_invalid_filename_collision_is_not_overwritten(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            original = root / "Duskull_PRE_035_x4.png"
+            original = root / "Duskull_PRE_035.png"
             original.write_bytes(b"keep this file")
             with patch(
                 "cardsharp.limitless_import.urllib.request.urlopen",
@@ -76,7 +94,7 @@ class LimitlessImportTests(unittest.TestCase):
                 path = fetch_card_image(self.card, root)
 
             self.assertEqual(original.read_bytes(), b"keep this file")
-            self.assertEqual(path.name, "Duskull_PRE_035_x4_2.png")
+            self.assertEqual(path.name, "Duskull_PRE_035_2.png")
 
 
 if __name__ == "__main__":

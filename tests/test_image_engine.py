@@ -8,6 +8,7 @@ from cardsharp.image_engine import (
     Engine,
     SCALE_FACTOR,
     TRADITIONAL_ENGINES,
+    UPSCALE_ENGINE_METADATA_KEY,
     choose_output_path,
     upscale_file,
     upscale_image,
@@ -67,6 +68,21 @@ class UpscaleImageTests(unittest.TestCase):
             self.assertEqual(original_size, (6, 8))
             with Image.open(output_path) as result:
                 self.assertEqual(result.size, (24, 32))
+
+    def test_file_export_records_upscaling_engine_in_png_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_path = root / "card.png"
+            output_path = root / "card_4x.png"
+            Image.new("RGB", (4, 3), "white").save(source_path)
+
+            upscale_file(source_path, output_path, Engine.DETAIL)
+
+            with Image.open(output_path) as result:
+                self.assertEqual(
+                    result.info[UPSCALE_ENGINE_METADATA_KEY],
+                    Engine.DETAIL.value,
+                )
 
 
 if __name__ == "__main__":
